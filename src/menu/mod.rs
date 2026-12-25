@@ -109,19 +109,11 @@ fn open_url_shell_execute(url: &str) -> bool {
     {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-        type ShellExecuteWFn = unsafe extern "system" fn(
-            hwnd: *mut std::ffi::c_void,
-            lp_operation: *const u16,
-            lp_file: *const u16,
-            lp_parameters: *const u16,
-            lp_directory: *const u16,
-            n_show_cmd: i32,
-        ) -> isize;
-        type CoInitializeExFn =
-            unsafe extern "system" fn(pv_reserved: *mut std::ffi::c_void, dw_co_init: u32) -> i32;
-        type CoUninitializeFn = unsafe extern "system" fn();
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
         let owned = url.to_owned();
         std::thread::Builder::new()
@@ -133,46 +125,25 @@ fn open_url_shell_execute(url: &str) -> bool {
                         .chain(std::iter::once(0))
                         .collect()
                 };
-                let ole32 = to_wide("ole32.dll");
-                let shell32 = to_wide("shell32.dll");
                 let op = to_wide("open");
                 let target = to_wide(&owned);
-                // SAFETY: Dynamically resolves COM and `ShellExecuteW` from system DLLs using
-                // NUL-terminated UTF-16 strings (`SW_SHOWNORMAL = 1`, zero console window flash).
+                // SAFETY: Calls standard Win32 COM and `ShellExecuteW` APIs directly via
+                // `windows-sys` with NUL-terminated UTF-16 strings (zero console window flash).
                 unsafe {
-                    let h_ole = LoadLibraryW(ole32.as_ptr());
-                    let mut com_inited = false;
-                    let mut co_uninit: Option<CoUninitializeFn> = None;
-                    if !h_ole.is_null()
-                        && let Some(raw_init) =
-                            GetProcAddress(h_ole, b"CoInitializeEx\0".as_ptr())
-                    {
-                        let f: CoInitializeExFn = std::mem::transmute(raw_init);
-                        if f(std::ptr::null_mut(), 0x6) >= 0 {
-                            com_inited = true;
-                            co_uninit = GetProcAddress(h_ole, b"CoUninitialize\0".as_ptr())
-                                .map(|p| std::mem::transmute(p));
-                        }
-                    }
-                    let h_shell = LoadLibraryW(shell32.as_ptr());
-                    if !h_shell.is_null()
-                        && let Some(raw_exec) =
-                            GetProcAddress(h_shell, b"ShellExecuteW\0".as_ptr())
-                    {
-                        let exec_fn: ShellExecuteWFn = std::mem::transmute(raw_exec);
-                        let _ = exec_fn(
-                            std::ptr::null_mut(),
-                            op.as_ptr(),
-                            target.as_ptr(),
-                            std::ptr::null(),
-                            std::ptr::null(),
-                            1, // SW_SHOWNORMAL
-                        );
-                    }
-                    if com_inited
-                        && let Some(uninit) = co_uninit
-                    {
-                        uninit();
+                    let com_inited = CoInitializeEx(
+                        std::ptr::null(),
+                        (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+                    ) >= 0;
+                    let _ = ShellExecuteW(
+                        std::ptr::null_mut(),
+                        op.as_ptr(),
+                        target.as_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        SW_SHOWNORMAL,
+                    );
+                    if com_inited {
+                        CoUninitialize();
                     }
                 }
             })
